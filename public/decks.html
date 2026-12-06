@@ -167,7 +167,7 @@
                 border: none;
                 box-shadow: 0 4px 12px rgba(0, 122, 255, 0.3);
               "
-              onclick="openNewDeckModal()"
+              data-click='["openNewDeckModal"]'
             >
               <i class="bi bi-plus-lg"></i> Novo Deck
             </button>
@@ -186,7 +186,7 @@
 
       <div id="deckDetailView" class="d-none">
         <div class="d-flex justify-content-between align-items-center mb-4">
-          <div class="back-button" onclick="showLibrary()">
+          <div class="back-button" data-click='["showLibrary"]'>
             <i class="bi bi-chevron-left"></i> Meus Decks
           </div>
           <button
@@ -197,7 +197,7 @@
               width: 36px;
               height: 36px;
             "
-            onclick="confirmDeleteDeck()"
+            data-click='["confirmDeleteDeck"]'
             title="Apagar Deck"
           >
             <i class="bi bi-trash3-fill"></i>
@@ -209,11 +209,10 @@
             <div class="preview-sidebar">
               <img
                 id="livePreviewImage"
-                src="https://cards.scryfall.io/large/back/1/a/1a3a2e7c-8a1a-4632-bd88-0dfdb6495ff2.jpg"
-                alt="Preview"
+                alt="Prévia da carta"
                 class="img-fluid rounded-4 shadow-lg w-100 mb-3"
                 style="min-height: 350px; background: var(--bg-input)"
-                onclick="openCardModal(this.src)"
+                data-click='["openCardModal", "$this.src"]'
               />
 
               <div class="d-flex flex-wrap gap-2">
@@ -226,7 +225,7 @@
                     font-size: 0.8rem;
                     padding: 10px 0;
                   "
-                  onclick="setAsCover()"
+                  data-click='["setAsCover"]'
                 >
                   <i class="bi bi-image"></i> Capa
                 </button>
@@ -239,7 +238,7 @@
                     font-size: 0.8rem;
                     padding: 10px 0;
                   "
-                  onclick="setAsCommander()"
+                  data-click='["setAsCommander"]'
                 >
                   <i class="bi bi-person-badge"></i> Comandante
                 </button>
@@ -252,7 +251,7 @@
                     font-size: 0.85rem;
                     padding: 10px 0;
                   "
-                  onclick="openPrintSelector()"
+                  data-click='["openPrintSelector"]'
                 >
                   <i class="bi bi-palette"></i> Escolher Versão da Carta
                 </button>
@@ -300,6 +299,7 @@
               Falta Comprar
             </div>
             <div class="fw-bold fs-6 text-danger" id="kpiDeckMissingValue">R$ 0,00</div>
+            <div class="text-muted d-none" id="kpiDeckUnpriced" style="font-size: 0.65rem"></div>
           </div>
         </div>
       </div>
@@ -358,7 +358,7 @@
                 font-size: 1.1rem;
                 border-radius: var(--radius-md);
               "
-              onclick="submitNewDeck()"
+              data-click='["submitNewDeck"]'
             >
               Salvar no Cofre
             </button>

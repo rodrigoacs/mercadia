@@ -1,131 +1,155 @@
-import fs from 'fs'
-import * as cheerio from 'cheerio'
-import path from 'path'
-import { fileURLToPath } from 'url'
 import { pool, initDB } from './src/db.js'
-
-const __filename = fileURLToPath(import.meta.url)
-const __dirname = path.dirname(__filename)
+import { parseColecaoHtml, salvarRetrato, dataHojeSP } from './src/ligaParser.js'
+import { resolvePendingMetadata } from './src/metadataResolver.js'
 
 const URL_COLECAO = process.env.LIGAMAGIC_URL || 'https://www.ligamagic.com.br/colecao/print.php?id=350393&tcg=1'
 
-const DATA_DIR = path.join(__dirname, 'data')
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR)
+// Headers de navegador real — o 'Node.js Monitor' antigo é bloqueado pelo anti-bot da LigaMagic
+const HEADERS_NAVEGADOR = {
+  'User-Agent': process.env.SCRAPER_USER_AGENT ||
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+  'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+  'Referer': 'https://www.ligamagic.com.br/',
+  'Cache-Control': 'no-cache',
+  'Upgrade-Insecure-Requests': '1'
 }
 
-const ARQ_MEMORIA = path.join(DATA_DIR, 'ultimo_estado.json')
-
-function limparNomeCarta(nome) {
-  return nome.replace(/\s*\(#\d+\)\s*$/, '').trim()
+// Cookie opcional (ex: cf_clearance copiado do navegador) para quando houver desafio do Cloudflare
+if (process.env.LIGAMAGIC_COOKIE) {
+  HEADERS_NAVEGADOR.Cookie = process.env.LIGAMAGIC_COOKIE
 }
 
-async function monitorarIndividualmente() {
+const STATUS_RETENTAVEIS = new Set([429, 500, 502, 503, 504])
+const MAX_TENTATIVAS = 3
+
+const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function buscarColecao() {
+  // SCRAPER_MODE=browser no .env pula o fetch e vai direto pro navegador
+  if (process.env.SCRAPER_MODE === 'browser') return buscarComNavegador()
+
+  try {
+    return await buscarComFetch()
+  } catch (erro) {
+    if (!erro.bloqueioCloudflare) throw erro
+    console.warn(`⚠️ fetch bloqueado pelo Cloudflare (${erro.message}). Tentando com navegador (Playwright)...`)
+    return buscarComNavegador()
+  }
+}
+
+async function buscarComNavegador() {
+  let chromium
+  try {
+    ({ chromium } = await import('playwright'))
+  } catch {
+    throw new Error('Playwright não instalado. Rode: npm i playwright && npx playwright install --with-deps chromium')
+  }
+
+  // SCRAPER_HEADLESS=false abre janela visível (use com xvfb-run se o headless for detectado)
+  const browser = await chromium.launch({ headless: process.env.SCRAPER_HEADLESS !== 'false' })
+  try {
+    const context = await browser.newContext({
+      userAgent: HEADERS_NAVEGADOR['User-Agent'],
+      locale: 'pt-BR',
+      timezoneId: 'America/Sao_Paulo',
+      viewport: { width: 1366, height: 768 }
+    })
+    const page = await context.newPage()
+    const response = await page.goto(URL_COLECAO, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+
+    // Se cair num desafio JS do Cloudflare, ele se resolve sozinho e redireciona — espera a tabela aparecer
+    try {
+      await page.waitForSelector('table tr td', { timeout: 30_000 })
+    } catch {
+      const status = response?.status() ?? '?'
+      const titulo = await page.title().catch(() => '')
+      throw new Error(`Navegador também bloqueado (HTTP ${status}, título: "${titulo}")`)
+    }
+
+    return await page.content()
+  } finally {
+    await browser.close()
+  }
+}
+
+async function buscarComFetch() {
+  let ultimoErro
+
+  for (let tentativa = 1; tentativa <= MAX_TENTATIVAS; tentativa++) {
+    try {
+      const response = await fetch(URL_COLECAO, {
+        headers: HEADERS_NAVEGADOR,
+        signal: AbortSignal.timeout(30_000)
+      })
+
+      if (response.ok) return await response.text()
+
+      const server = response.headers.get('server') || '?'
+      const cfMitigated = response.headers.get('cf-mitigated')
+      const cfRay = response.headers.get('cf-ray')
+      let diagnostico = `Erro HTTP: ${response.status} (server: ${server}`
+      if (cfRay) diagnostico += `, cf-ray: ${cfRay}`
+      if (cfMitigated) diagnostico += `, cf-mitigated: ${cfMitigated} → desafio do Cloudflare`
+      diagnostico += ')'
+
+      ultimoErro = new Error(diagnostico)
+      // 403 do Cloudflare não muda com retry — sai logo pra tentar o navegador
+      if (response.status === 403 && /cloudflare/i.test(server)) {
+        ultimoErro.bloqueioCloudflare = true
+        break
+      }
+      if (!STATUS_RETENTAVEIS.has(response.status)) break
+    } catch (erro) {
+      ultimoErro = erro
+    }
+
+    if (tentativa < MAX_TENTATIVAS) {
+      const espera = 15_000 * tentativa
+      console.warn(`⚠️ Tentativa ${tentativa}/${MAX_TENTATIVAS} falhou (${ultimoErro.message}). Nova tentativa em ${espera / 1000}s...`)
+      await esperar(espera)
+    }
+  }
+
+  throw ultimoErro
+}
+
+async function coletar() {
   console.log(`[${new Date().toLocaleString()}] 🔍 Iniciando análise rigorosa...`)
 
   await initDB()
   const client = await pool.connect()
 
   try {
-    const response = await fetch(URL_COLECAO, { headers: { 'User-Agent': 'Node.js Monitor' } })
-    if (!response.ok) throw new Error(`Erro HTTP: ${response.status}`)
+    const html = await buscarColecao()
+    const cartas = parseColecaoHtml(html)
+    const dataHoje = dataHojeSP()
+    const totalColecao = cartas.reduce((acc, c) => acc + c.precoTotal, 0)
 
-    const html = await response.text()
-    const $ = cheerio.load(html)
-
-    let memoriaPrecos = {}
-    if (fs.existsSync(ARQ_MEMORIA)) {
-      memoriaPrecos = JSON.parse(fs.readFileSync(ARQ_MEMORIA, 'utf8'))
-    }
-
-    const dataHoje = new Date().toLocaleDateString('pt-BR', {
-      timeZone: 'America/Sao_Paulo'
-    }).split('/').reverse().join('-')
-
-    let novaMemoria = {}
-    let mudancas = []
-    let totalColecao = 0
-    const inserts = []
-
-    $('table tr').each((i, el) => {
-      const cols = $(el).find('td')
-      if (cols.length < 11) return
-
-      const edicao = $(cols[0]).text().trim()
-      const numColecao = $(cols[1]).text().trim()
-      const qtdStr = $(cols[4]).text().trim().toLowerCase().replace('x', '')
-      const nomePt = $(cols[7]).text().trim()
-      const nomeEn = $(cols[8]).text().trim()
-      const extras = $(cols[9]).text().trim()
-      const precoStr = $(cols[10]).text().trim()
-
-      if (!precoStr) return
-
-      const nomeCarta = limparNomeCarta(nomeEn)
-      const qtd = parseInt(qtdStr) || 0
-      const preco = parseFloat(precoStr.replace(/\./g, '').replace(',', '.'))
-
-      if (isNaN(preco) || isNaN(qtd)) return
-
-      const idCarta = `${nomeCarta}|${edicao}|${numColecao}|${extras}`
-      const precoTotal = preco * qtd
-
-      inserts.push({
-        dataHoje, nomeCarta, edicao, numColecao, extras, qtd, preco, precoTotal
-      })
-
-      const precoAntigo = memoriaPrecos[idCarta] || preco
-      const diferenca = preco - precoAntigo
-
-      if (Math.abs(diferenca) >= 0.01) {
-        mudancas.push({
-          nome: nomeCarta,
-          detalhes: `${edicao} ${numColecao} ${extras}`,
-          diff: diferenca,
-          atual: preco,
-          antigo: precoAntigo
-        })
-      }
-
-      novaMemoria[idCarta] = preco
-      totalColecao += precoTotal
-    })
-
-    if (inserts.length > 0) {
-      await client.query('BEGIN')
-
-      console.log(`🧹 Limpando dados antigos do dia ${dataHoje} para evitar duplicação...`)
-      await client.query('DELETE FROM historico_cartas WHERE date = $1', [dataHoje])
-
-      const insertQuery = `
-        INSERT INTO historico_cartas (date, name, set_code, num, extras, qty, unit_price, total_price)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-      `
-
-      for (const item of inserts) {
-        await client.query(insertQuery, [
-          item.dataHoje, item.nomeCarta, item.edicao, item.numColecao, item.extras, item.qtd, item.preco, item.precoTotal
-        ])
-      }
-
-      await client.query('COMMIT')
-      console.log(`📝 Dados salvos no PostgreSQL da VPS com sucesso!`)
-    }
-
-    fs.writeFileSync(ARQ_MEMORIA, JSON.stringify(novaMemoria, null, 2), 'utf8')
-
+    console.log(`🧹 Substituindo o retrato do dia ${dataHoje} (${cartas.length} cartas)...`)
+    const { mudancas } = await salvarRetrato(client, dataHoje, cartas)
+    console.log(`📝 Dados salvos no PostgreSQL da VPS com sucesso!`)
     console.log(`✅ Sucesso! Total Coleção: R$ ${totalColecao.toFixed(2)}`)
+    if (mudancas > 0) console.log(`📊 ${mudancas} cartas tiveram alteração de preço.`)
 
-    if (mudancas.length > 0) {
-      console.log(`📊 ${mudancas.length} cartas tiveram alteração de preço.`)
+    // O histórico já está gravado; falha aqui só deixa metadados pendentes pro próximo ciclo
+    try {
+      const meta = await resolvePendingMetadata(client)
+      if (meta.total > 0) console.log(`🏷️ Metadados: ${meta.found} de ${meta.total} cartas novas resolvidas.`)
+    } catch (erro) {
+      console.warn('⚠️ Falha ao resolver metadados (o histórico foi salvo normalmente):', erro.message)
     }
-
   } catch (erro) {
-    await client.query('ROLLBACK').catch(() => { })
     console.error('❌ Erro durante execução do scraper:', erro.message)
+    process.exitCode = 1
   } finally {
     client.release()
+    await pool.end()
   }
 }
 
-monitorarIndividualmente()
+coletar().catch((erro) => {
+  // Erros fora do try (ex: DNS/conexão no initDB ou pool.connect)
+  console.error('❌ Falha ao iniciar o scraper:', erro.message)
+  process.exitCode = 1
+})

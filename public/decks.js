@@ -106,14 +106,11 @@ async function openPrintSelector() {
     }
 
     prints.forEach(p => {
-      const safeUrl = p.image_uri.replace(/'/g, "\\'")
-      const safeSet = p.set.replace(/'/g, "\\'")
-
       grid.innerHTML += `
         <div class="col-6 col-md-4 col-lg-3 col-xl-2">
-          <div class="print-option text-center" onclick="selectPrint('${safeSet}', '${safeUrl}')">
-            <img src="${p.image_uri}" class="img-fluid rounded-3 mb-2 shadow-sm" alt="${p.set}" loading="lazy">
-            <div class="badge-tech d-inline-block">${p.set} #${p.collector_number}</div>
+          <div class="print-option text-center" ${act('click', 'selectPrint', p.set, p.image_uri)}>
+            <img src="${escapeHTML(p.image_uri)}" class="img-fluid rounded-3 mb-2 shadow-sm" alt="${escapeHTML(p.set)}" loading="lazy">
+            <div class="badge-tech d-inline-block">${escapeHTML(p.set)} #${escapeHTML(p.collector_number)}</div>
           </div>
         </div>
       `
@@ -179,8 +176,8 @@ async function loadDecks() {
 
       grid.innerHTML += `
         <div class="col-12 col-sm-6 col-lg-4 col-xl-3">
-          <div class="ui-panel p-0 deck-card h-100" onclick="loadDeckData(${deck.id})">
-            <div class="deck-cover" style="background-image: url('${cover}'); background-position: center; border-bottom: none;"></div>
+          <div class="ui-panel p-0 deck-card h-100" ${act('click', 'loadDeckData', deck.id)}>
+            <div class="deck-cover" style="background-image: url('${escapeHTML(encodeURI(cover))}'); background-position: center; border-bottom: none;"></div>
             <div class="deck-info" style="border-top: 1px solid var(--border-color);">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <span class="badge-tech">${window.escapeHTML(deck.format)}</span>
@@ -208,6 +205,7 @@ function deckItemsSkeleton(count = 6) {
 }
 
 async function loadDeckData(id) {
+  const sameDeck = activeDeckId === id
   activeDeckId = id
   showDeckDetail()
 
@@ -225,12 +223,16 @@ async function loadDeckData(id) {
     const coverEl = document.getElementById('activeDeckCover')
     if (coverEl) coverEl.style.backgroundImage = `url('${cover}')`
 
-    if (data.categorized.commander.length > 0) {
-      setPreviewCard(data.categorized.commander[0].image_uri, data.categorized.commander[0].name)
-    } else {
-      const firstValidCard = Object.values(data.categorized).flat().find(c => c.image_uri)
-      if (firstValidCard) setPreviewCard(firstValidCard.image_uri, firstValidCard.name)
-    }
+    // Abre já com o comandante; sem ele, a primeira carta com imagem; sem
+    // nenhuma, a capa do deck. O painel nunca fica vazio esperando um clique.
+    // Num recarregamento do mesmo deck (trocou print/comandante), mantém a carta.
+    const allCards = Object.values(data.categorized).flat()
+    const keep = sameDeck && allCards.find(c => c.name === currentPreviewName && c.image_uri)
+    currentPreviewImage = null
+    currentPreviewName = null
+    const previewCard = keep || data.categorized.commander.find(c => c.image_uri) || allCards.find(c => c.image_uri)
+    if (previewCard) setPreviewCard(previewCard.image_uri, previewCard.name)
+    else document.getElementById('livePreviewImage').src = cover
 
     document.getElementById('activeDeckName').innerText = data.deck.name
     document.getElementById('activeDeckFormat').innerText = data.deck.format
@@ -241,8 +243,17 @@ async function loadDeckData(id) {
     // de uma carta — é o único ponto do app que re-renderiza um valor
     // financeiro sem reload de página, então é onde o flash de mudança
     // (verde subiu / vermelho desceu) realmente aparece.
-    setNumericText('kpiDeckValue', BRL.format(data.summary.totalValue), data.summary.totalValue)
-    setNumericText('kpiDeckMissingValue', BRL.format(data.summary.missingValue), data.summary.missingValue)
+    // Carta sem preço conhecido não pode virar R$ 0: os totais viram um piso.
+    const unpriced = data.summary.missingUnpricedCards || 0
+    const floor = unpriced > 0 ? '≥ ' : ''
+    setNumericText('kpiDeckValue', floor + BRL.format(data.summary.totalValue), data.summary.totalValue)
+    const missingText = unpriced > 0 && data.summary.missingValue === 0 ? 'Sem preço' : floor + BRL.format(data.summary.missingValue)
+    setNumericText('kpiDeckMissingValue', missingText, data.summary.missingValue)
+    const unpricedEl = document.getElementById('kpiDeckUnpriced')
+    if (unpricedEl) {
+      unpricedEl.innerText = `${unpriced} ${unpriced === 1 ? 'carta' : 'cartas'} sem preço`
+      unpricedEl.classList.toggle('d-none', unpriced === 0)
+    }
 
     container.innerHTML = ''
 
@@ -269,13 +280,16 @@ async function loadDeckData(id) {
           if (c.status === 'missing') cssClass = 'missing'
           else if (c.status === 'partial') cssClass = 'partial'
 
-          const safeUrl = c.image_uri ? c.image_uri.replace(/'/g, "\\'") : 'null'
-          const safeName = c.name.replace(/'/g, "\\'")
+          const imageUrl = c.image_uri || 'null'
           const manaCostSvg = c.mana_cost ? formatManaCost(c.mana_cost) : ''
-          const priceDisplay = c.unitPrice > 0 ? BRL.format(c.unitPrice) : '--'
+          let priceDisplay = ''
+          if (c.priceSource === 'basic') priceDisplay = ''
+          else if (!(c.unitPrice > 0)) priceDisplay = '<span class="fw-normal fst-italic" title="Nenhuma cópia dessa carta passou pela sua coleção">sem preço</span>'
+          else if (c.priceSource === 'history') priceDisplay = `<span title="Referência: último preço LigaMagic no seu histórico">~${BRL.format(c.unitPrice)}</span>`
+          else priceDisplay = BRL.format(c.unitPrice)
 
           htmlBlock += `
-            <div class="deck-item ${cssClass}" onclick="setPreviewCard('${safeUrl}', '${safeName}')" ondblclick="openCardModal('${safeUrl}')">
+            <div class="deck-item ${cssClass}" ${act('click', 'setPreviewCard', imageUrl, c.name)} ${act('dblclick', 'openCardModal', imageUrl)}>
               <span class="fw-bold" style="width: 20px; text-align: right;">${c.qty}</span>
               <span class="text-truncate flex-grow-1">${window.escapeHTML(c.name)}</span>
               ${manaCostSvg ? `<span class="ms-1 d-flex align-items-center">${manaCostSvg}</span>` : ''}

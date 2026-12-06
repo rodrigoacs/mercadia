@@ -1,9 +1,20 @@
 import { showCardDetails, openSyncModal, runSync } from './ui.js'
-import { initDashboard, updateTimeRange } from './charts.js'
+import { initDashboard, setDashFilter, retryDashboard } from './charts.js'
 import { loadInventory, applyInventoryFilters, addExcludedSet, removeExcludedSet, switchInventoryView } from './inventory.js'
 
 window.showCardDetails = showCardDetails
-window.updateTimeRange = updateTimeRange
+window.setDashFilter = setDashFilter
+window.retryDashboard = retryDashboard
+
+// No celular a busca fica atrás de um botão (não cabe no navbar).
+window.toggleMobileSearch = function (btn) {
+  const form = document.getElementById('mobileSearch')
+  if (!form) return
+  const open = form.hidden
+  form.hidden = !open
+  btn.setAttribute('aria-expanded', String(open))
+  if (open) form.querySelector('input')?.focus()
+}
 window.applyInventoryFilters = applyInventoryFilters
 window.addExcludedSet = addExcludedSet
 window.removeExcludedSet = removeExcludedSet
@@ -15,7 +26,8 @@ window.currentSearchResults = []
 
 window.performSearch = async function (e) {
   e.preventDefault()
-  const searchEl = document.getElementById('searchInput')
+  // Vale para o campo do desktop e para o do celular: lê o do próprio form.
+  const searchEl = e.target.querySelector('input')
   if (!searchEl) return
   const q = searchEl.value.trim()
   if (q.length < 2) return
@@ -42,28 +54,28 @@ window.performSearch = async function (e) {
     let htmlChunk = ''
     window.currentSearchResults.forEach((c, i) => {
       let trendIcon = ''
-      if (c.history && c.history.length > 1) {
-        const cr = c.history[0].value, pr = c.history[1].value
-        if (cr > pr) trendIcon = '<i class="bi bi-graph-up-arrow text-success ms-2" title="Em alta"></i>'
-        else if (cr < pr) trendIcon = '<i class="bi bi-graph-down-arrow text-danger ms-2" title="Em queda"></i>'
+      if (c.prevUnitPrice != null) {
+        const cr = c.unitPrice, pr = c.prevUnitPrice
+        if (cr > pr) trendIcon = '<i class="bi bi-graph-up-arrow text-success ms-2" role="img" aria-label="Em alta"></i>'
+        else if (cr < pr) trendIcon = '<i class="bi bi-graph-down-arrow text-danger ms-2" role="img" aria-label="Em queda"></i>'
       }
 
       const enc = btoa(encodeURIComponent(JSON.stringify(c)))
       const thumb = c.imageUri
-        ? `<img src="${c.imageUri}" alt="" loading="lazy" style="width: 32px; height: 32px; object-fit: cover; object-position: top; border-radius: 6px; border: 1px solid var(--border-subtle); flex-shrink: 0;" onerror="this.onerror=null;this.src=window.CARD_PLACEHOLDER_SVG;this.style.objectFit='contain';this.style.objectPosition='center';">`
+        ? `<img src="${escapeHTML(c.imageUri)}" alt="" loading="lazy" style="width: 32px; height: 32px; object-fit: cover; object-position: top; border-radius: 6px; border: 1px solid var(--border-subtle); flex-shrink: 0;" data-fallback="contain center">`
         : `<img src="${window.CARD_PLACEHOLDER_SVG}" alt="" style="width: 32px; height: 32px; object-fit: contain; border-radius: 6px; border: 1px solid var(--border-subtle); flex-shrink: 0;">`
 
-      htmlChunk += `<tr style="cursor: pointer;" onclick="showCardDetails('${enc}')">
+      htmlChunk += `<tr style="cursor: pointer;" ${act('click', 'showCardDetails', enc)}>
         <td class="ps-4">
           <div class="d-flex align-items-center gap-2">
             ${thumb}
-            <div>
-              <div class="col-card-name fw-bold text-main d-flex align-items-center">${escapeHTML(c.name)}${trendIcon}</div>
-              <div class="small text-muted">${c.set} #${c.num} <span class="ms-2">${formatManaCost(c.manaCost)}</span></div>
-            </div>
+            <button type="button" class="card-row-main">
+              <span class="card-row-name d-flex align-items-center">${escapeHTML(c.name)}${trendIcon}</span>
+              <span class="card-row-meta">${escapeHTML(c.set)} #${escapeHTML(c.num)} <span class="ms-2">${formatManaCost(c.manaCost)}</span></span>
+            </button>
           </div>
         </td>
-        <td class="text-center"><span class="badge-tech">${c.set}</span></td>
+        <td class="text-center"><span class="badge-tech">${escapeHTML(c.set)}</span></td>
         <td class="text-center">${c.qty}</td>
         <td class="text-end pe-4 text-main fw-bold">${BRL.format(c.totalPrice)}</td>
       </tr>`

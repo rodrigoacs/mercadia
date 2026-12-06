@@ -18,6 +18,13 @@
   --radius-md: 12px;
   --radius-sm: 8px;
   --transition-smooth: all 0.2s ease-in-out;
+  /* Usadas no inventário, no login e nos decks, mas nunca tinham sido definidas */
+  --border-color: var(--border-subtle);
+  --bg-glass: rgba(255, 255, 255, 0.02);
+  /* Anel de foco: 6,9:1 sobre o painel */
+  --focus-ring: #4DA3FF;
+  /* Azul do botão principal: texto branco a 5,3:1 (o #0A84FF dava 3,65:1) */
+  --accent-primary-strong: #0066DD;
 }
 
 body {
@@ -31,28 +38,23 @@ body {
   overflow-x: hidden;
 }
 
-body::before,
-body::after {
-  content: '';
-  position: fixed;
-  width: 50vw;
-  height: 50vh;
-  border-radius: 50%;
-  filter: blur(160px);
-  z-index: -1;
-  pointer-events: none;
+/* Tudo que é clicável mostra a mãozinha; desabilitado mostra o bloqueio */
+button:not(:disabled),
+select:not(:disabled),
+summary,
+label[for],
+[role="button"] {
+  cursor: pointer;
 }
 
-body::before {
-  background: rgba(10, 132, 255, 0.04);
-  top: -5%;
-  left: -5%;
+:disabled {
+  cursor: not-allowed;
 }
 
-body::after {
-  background: rgba(191, 90, 242, 0.03);
-  bottom: -10%;
-  right: -5%;
+/* Foco visível em qualquer controle navegado pelo teclado */
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 h1,
@@ -89,22 +91,13 @@ h6,
 
 .ui-panel {
   background: var(--bg-surface);
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
   border: 1px solid var(--border-subtle);
   border-top: 1px solid var(--border-highlight);
   border-radius: var(--radius-lg);
   padding: 22px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
   display: flex;
   flex-direction: column;
-  transition: var(--transition-smooth);
   height: 100%;
-}
-
-.ui-panel:hover {
-  border-color: rgba(255, 255, 255, 0.15);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
 }
 
 .panel-header {
@@ -119,12 +112,18 @@ h6,
 }
 
 .panel-title {
-  font-size: 0.82rem;
+  font-size: 0.95rem;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-muted);
+  letter-spacing: -0.01em;
+  color: var(--text-main);
   margin: 0;
+}
+
+.panel-sub,
+.kpi-note {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin: 2px 0 0;
 }
 
 .panel-body {
@@ -154,7 +153,26 @@ h6,
   background: rgba(255, 255, 255, 0.1);
   border-color: rgba(255, 255, 255, 0.25);
   color: #FFFFFF;
-  outline: none;
+}
+
+.btn-filter:active {
+  background: rgba(255, 255, 255, 0.16);
+  transform: translateY(1px);
+}
+
+.form-control-dark:focus-visible {
+  box-shadow: none;
+}
+
+.btn-primary-action {
+  background: var(--accent-primary-strong);
+  color: #FFFFFF;
+  border: 1px solid var(--accent-primary-strong);
+}
+
+.btn-primary-action:hover {
+  background: #0058C0;
+  border-color: #0058C0;
 }
 
 .btn-action-icon {
@@ -197,7 +215,6 @@ h6,
 
 .ios-select:focus {
   border-color: var(--accent-primary);
-  outline: none;
 }
 
 .ios-select option {
@@ -235,9 +252,22 @@ h6,
   width: 100%;
 }
 
-.ios-filter-grid>select {
+.ios-filter-grid>.filter-field {
   flex: 1 1 140px;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+
+.ios-filter-grid>.filter-field-wide {
+  flex: 2 1 240px;
+}
+
+.filter-label {
+  font-size: 0.72rem;
+  color: var(--text-muted);
 }
 
 .table {
@@ -295,9 +325,9 @@ h6,
 }
 
 .badge-extra {
-  background: rgba(191, 90, 242, 0.15);
-  border: 1px solid rgba(191, 90, 242, 0.25);
-  color: #DDA6FF;
+  background: transparent;
+  border: 1px solid var(--border-highlight);
+  color: var(--text-main);
   padding: 2px 6px;
   border-radius: 5px;
   font-size: 0.65rem;
@@ -463,8 +493,8 @@ h6,
   left: 12px;
   top: 50%;
   transform: translateY(-50%);
-  width: 16px;
-  height: 16px;
+  font-size: 0.9rem;
+  line-height: 1;
   color: var(--text-muted);
   pointer-events: none;
 }
@@ -504,12 +534,38 @@ h6,
     min-width: 140px;
   }
 
-  .ios-filter-grid>select {
+  .ios-filter-grid>.filter-field {
     flex: 1 1 calc(50% - 6px);
+  }
+
+  .ios-filter-grid>.filter-field-wide {
+    flex-basis: 100%;
+  }
+
+  /* Alvos de toque de pelo menos 44px no celular */
+  .btn-group-filter .btn-filter,
+  .nav-actions .btn-filter,
+  .nav-actions .form-control-dark,
+  #mobileSearch .form-control-dark,
+  .ios-select {
+    min-height: 44px;
+  }
+
+  .btn-group-filter .btn-filter {
+    min-width: 44px;
+  }
+
+  .nav-actions {
+    gap: 8px !important;
   }
 }
 
 .card-grid-item {
+  display: block;
+  width: 100%;
+  padding: 0;
+  color: inherit;
+  text-align: inherit;
   cursor: pointer;
   transition: var(--transition-smooth);
   user-select: none;
@@ -527,6 +583,15 @@ h6,
 .card-grid-item img {
   transition: transform 0.3s ease;
   display: block;
+  aspect-ratio: 488 / 680;
+  object-fit: cover;
+}
+
+.card-grid-price {
+  background: rgba(0, 0, 0, 0.78);
+  border: 1px solid var(--border-highlight);
+  color: var(--text-main);
+  font-size: 0.75rem;
 }
 
 .card-grid-item:hover img {
@@ -534,9 +599,7 @@ h6,
 }
 
 .card-grid-overlay {
-  background: rgba(18, 18, 20, 0.82);
-  backdrop-filter: blur(16px) saturate(180%);
-  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  background: rgba(18, 18, 20, 0.92);
   border-top: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.3);
 }
@@ -563,11 +626,7 @@ h6,
   font-size: 2.1rem;
   font-weight: 800;
   letter-spacing: -0.02em;
-  background: linear-gradient(180deg, #FFFFFF 0%, rgba(255, 255, 255, 0.82) 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  text-shadow: 0 0 28px rgba(10, 132, 255, 0.18);
+  color: var(--text-main);
 }
 
 @media (max-width: 768px) {
@@ -607,9 +666,7 @@ h6,
 }
 
 .mercadia-toast {
-  background: rgba(28, 28, 30, 0.92);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  background: #1C1C1E;
   border: 1px solid var(--border-highlight);
   border-radius: var(--radius-md);
   color: var(--text-main);
@@ -643,6 +700,161 @@ h6,
   .value-flash-down {
     animation: none;
   }
+
+  .card-grid-item,
+  .card-grid-item img,
+  .btn-filter {
+    transition: none;
+  }
+
+  .card-grid-item:hover,
+  .card-grid-item:hover img,
+  .btn-filter:active {
+    transform: none;
+  }
+}
+
+.skeleton-inline {
+  display: inline-block;
+  height: 0.9em;
+  vertical-align: middle;
+}
+
+/* Estado do dashboard (carregando, vazio, erro) */
+.dash-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 18px;
+  border: 1px solid var(--border-highlight);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+
+.dash-status-error {
+  border-color: rgba(255, 69, 58, 0.5);
+}
+
+/* Composição do patrimônio: valor inicial, aportes, mercado */
+.growth-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--bg-input);
+}
+
+.growth-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 0;
+}
+
+.growth-legend dt {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.growth-legend dd {
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.swatch-start { background: #636366; }
+.swatch-contrib { background: #0A84FF; }
+.swatch-market { background: #30D158; }
+
+/* Listas de cartas (altas, quedas, mais caras) */
+.card-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.card-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.card-row:last-child {
+  border-bottom: none;
+}
+
+.card-row-rank {
+  width: 24px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-row-main {
+  flex: 1 1 180px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 6px;
+  margin-left: -6px;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  text-align: left;
+}
+
+.card-row-main:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.card-row-main:hover .card-row-name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.card-row-name {
+  display: block;
+  font-weight: 700;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.card-row-meta {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.card-row-value {
+  margin-left: auto;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-row-value small {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .catalog-tag {
@@ -693,4 +905,33 @@ h6,
   color: var(--text-main);
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum" 1;
+}
+/* Variação de mercado: 24h e 30 dias lado a lado, com a linha dos 30 dias
+   ocupando o resto da altura (o card acompanha a altura do patrimônio). */
+.var-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.var-stat + .var-stat {
+  border-left: 1px solid var(--border-subtle);
+  padding-left: 16px;
+}
+
+.var-label {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.var-stat .big-number {
+  margin-bottom: 0;
+}
+
+.var-spark {
+  position: relative;
+  height: 64px;
+  margin-top: auto;
 }

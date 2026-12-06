@@ -111,7 +111,7 @@ function renderExcludedTags() {
     container.innerHTML += `
       <span class="badge d-flex align-items-center gap-1" style="background: var(--accent-danger); font-size: 0.75rem;">
         ${window.escapeHTML(s)} 
-        <i class="bi bi-x-circle" style="cursor: pointer;" onclick="removeExcludedSet('${s}')"></i>
+        <i class="bi bi-x-circle" style="cursor: pointer;" ${act('click', 'removeExcludedSet', s)}></i>
       </span>
     `
   })
@@ -211,16 +211,10 @@ function renderGridChunk(displayList) {
 
     htmlChunk += `
       <div class="col-6 col-sm-4 col-md-3 col-xl-2">
-        <div class="card-grid-item position-relative" onclick="showCardDetails('${enc}')" title="${safeName}">
-          <img src="${imgUrl}" class="img-fluid rounded-3 w-100 shadow-sm" alt="${safeName}" loading="lazy" onerror="this.onerror=null;this.src=window.CARD_PLACEHOLDER_SVG;this.style.objectFit='contain';">
-          
-          <!-- Etiqueta de Preço Minimalista (Apple Glass) -->
-          <div class="position-absolute bottom-0 end-0 m-2">
-            <span class="badge bg-dark bg-opacity-75 text-success border border-secondary border-opacity-25 shadow-sm" style="backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); font-size: 0.75rem;">
-              ${window.BRL.format(c.unitPrice || 0)}
-            </span>
-          </div>
-        </div>
+        <button type="button" class="card-grid-item position-relative" ${act('click', 'showCardDetails', enc)} aria-label="${safeName}, ${window.BRL.format(c.unitPrice || 0)}">
+          <img src="${escapeHTML(imgUrl)}" class="img-fluid rounded-3 w-100" alt="" width="488" height="680" loading="lazy" data-fallback="contain">
+          <span class="position-absolute bottom-0 end-0 m-2 badge card-grid-price" aria-hidden="true">${window.BRL.format(c.unitPrice || 0)}</span>
+        </button>
       </div>
     `
   })
@@ -238,10 +232,10 @@ function renderTableChunk(displayList, usageF) {
     const safeName = window.escapeHTML(c.name)
     const badge = c.extras ? `<span class="badge-extra ms-1">${safeExtras}</span>` : ''
     const enc = btoa(encodeURIComponent(JSON.stringify(c)))
-    const imgBtn = c.imageUri ? `<button class="btn btn-sm btn-link p-0 text-muted" onclick="showCardDetails('${enc}')"><i class="bi bi-image"></i></button>` : ''
+    const imgBtn = c.imageUri ? `<button type="button" class="btn btn-sm btn-link text-muted btn-action-icon" ${act('click', 'showCardDetails', enc)} aria-label="Ver detalhes de ${safeName}"><i class="bi bi-image" aria-hidden="true"></i></button>` : ''
 
     const availableQty = usageF === 'free' ? (c.qty - c.usedInDecks) : c.qty
-    const inDeckIcon = c.usedInDecks > 0 ? `<i class="bi bi-inboxes-fill text-primary ms-1" title="Em uso num deck (${c.usedInDecks} cópias)" style="font-size: 0.7rem;"></i>` : ''
+    const inDeckIcon = c.usedInDecks > 0 ? `<i class="bi bi-inboxes-fill text-primary ms-1" role="img" aria-label="Em uso num deck (${c.usedInDecks} cópias)" title="Em uso num deck (${c.usedInDecks} cópias)" style="font-size: 0.7rem;"></i>` : ''
 
     htmlChunk += `<tr>
       <td class="text-center ps-4">${imgBtn}</td>

@@ -24,6 +24,7 @@ async function apiFetch(endpoint, options = {}) {
   const res = await fetch(endpoint, options)
   if (res.status === 401) {
     localStorage.removeItem('mercadia_token')
+    if (window.caches) caches.delete('mercadia-api').catch(() => { })
     window.location.href = 'login.html'
     throw new Error("Sessão expirada ou acesso negado.")
   }
@@ -166,6 +167,47 @@ const CARD_PLACEHOLDER_SVG = 'data:image/svg+xml;utf8,' + encodeURIComponent(
 )
 window.CARD_PLACEHOLDER_SVG = CARD_PLACEHOLDER_SVG
 
+// ---------------------------------------------------------------------------
+// Eventos sem JS inline (a CSP bloqueia onclick="..." e afins).
+// Templates usam act('click', 'nomeDaFuncao', arg1, arg2...) que gera
+// data-click='["nomeDaFuncao", arg1, ...]'; os argumentos vão como JSON
+// escapado, então nomes com aspas/apóstrofos não quebram mais o HTML.
+// Tokens: "$this" = elemento, "$event" = evento, "$this.src" = src do elemento.
+// ---------------------------------------------------------------------------
+function act(type, fn, ...args) {
+  return `data-${type}="${escapeHTML(JSON.stringify([fn, ...args]))}"`
+}
+
+;['click', 'dblclick', 'change', 'input', 'submit'].forEach(type => {
+  document.addEventListener(type, (e) => {
+    // Sobe a árvore chamando cada handler, como os atributos inline faziam no bubbling
+    let el = e.target.closest ? e.target.closest(`[data-${type}]`) : null
+    while (el) {
+      let spec
+      try { spec = JSON.parse(el.dataset[type]) } catch { spec = null }
+      if (spec) {
+        const [fn, ...args] = spec
+        const resolved = args.map(a => a === '$this' ? el : a === '$event' ? e : a === '$this.src' ? el.src : a)
+        if (typeof window[fn] === 'function') window[fn](...resolved)
+        else console.warn(`Handler não encontrado: ${fn}`)
+      }
+      el = el.parentElement ? el.parentElement.closest(`[data-${type}]`) : null
+    }
+  })
+})
+
+// Fallback de imagem quebrada: <img data-fallback> / "contain" / "contain center"
+document.addEventListener('error', (e) => {
+  const img = e.target
+  if (!img || img.tagName !== 'IMG' || !img.hasAttribute('data-fallback')) return
+  const mode = img.getAttribute('data-fallback')
+  img.removeAttribute('data-fallback')
+  img.src = CARD_PLACEHOLDER_SVG
+  if (mode.includes('contain')) img.style.objectFit = 'contain'
+  if (mode.includes('center')) img.style.objectPosition = 'center'
+}, true)
+
+window.act = act
 window.escapeHTML = escapeHTML
 window.apiFetch = apiFetch
 window.BRL = BRL

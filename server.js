@@ -8,7 +8,7 @@ import rateLimit from 'express-rate-limit'
 
 import { initDB } from './src/db.js'
 import { verifyToken } from './src/auth.js'
-import { getDashboardData, searchCardData, getInventoryData, overrideInventoryCardPrint, getCardHistory } from './src/analytics.js'
+import { getDashboardData, searchCardData, getInventoryData, overrideInventoryCardPrint, getCardHistory, invalidateCache } from './src/analytics.js'
 import { createDeck, getDecks, getDeckDetails, deleteDeck, updateDeckCover, setCommander, getCardPrints, updateDeckCardPrint } from './src/deckManager.js'
 import { syncLigaMagic } from './src/ligaParser.js'
 
@@ -18,12 +18,19 @@ const __dirname = path.dirname(__filename)
 const app = express()
 const port = process.env.PORT || 3003
 
+// O app roda atrás de um proxy reverso (rede docker 'proxy'). Sem isso, todo
+// mundo aparece com o IP do proxy e o rate limit do login vira um bloqueio
+// global: 5 senhas erradas de qualquer pessoa trancam o dono por 15 min.
+// TRUST_PROXY = número de proxies na frente do app (0 se exposto direto).
+app.set('trust proxy', parseInt(process.env.TRUST_PROXY ?? '1', 10))
+
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net'],
-      scriptSrcAttr: ["'unsafe-inline'"],
+      // Sem 'unsafe-inline': eventos usam data-* + delegação (public/utils.js)
+      scriptSrc: ["'self'", 'https://cdn.jsdelivr.net'],
+      scriptSrcAttr: ["'none'"],
       styleSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net'],
       fontSrc: ["'self'", 'https://cdn.jsdelivr.net', 'data:'],
       imgSrc: ["'self'", 'data:', 'https://cards.scryfall.io', 'https://svgs.scryfall.io'],
@@ -69,7 +76,8 @@ app.use('/api', verifyToken)
 app.post('/api/sync-liga', async (req, res) => {
   try {
     if (!req.body.html) return res.status(400).json({ error: 'O conteúdo HTML é obrigatório.' })
-    const result = await syncLigaMagic(req.body.html)
+    const result = await syncLigaMagic(req.body.html, { onMetadataDone: invalidateCache })
+    invalidateCache()
     res.json(result)
   } catch (error) {
     res.status(500).json({ error: error.message || 'Erro ao processar o HTML.' })
@@ -92,7 +100,9 @@ app.post('/api/decks', async (req, res) => {
   try {
     const { name, format, deckText } = req.body
     if (!name || !deckText) return res.status(400).json({ error: 'Nome e lista são obrigatórios.' })
-    res.json(await createDeck(name, format, deckText))
+    const result = await createDeck(name, format, deckText)
+    invalidateCache()
+    res.json(result)
   } catch (error) { res.status(500).json({ error: 'Erro ao salvar o deck.' }) }
 })
 
@@ -150,7 +160,7 @@ app.put('/api/decks/:id/card-print', async (req, res) => {
 })
 
 app.delete('/api/decks/:id', async (req, res) => {
-  try { await deleteDeck(req.params.id); res.json({ success: true }) } catch (error) { res.status(500).json({ error: 'Erro ao deletar.' }) }
+  try { await deleteDeck(req.params.id); invalidateCache(); res.json({ success: true }) } catch (error) { res.status(500).json({ error: 'Erro ao deletar.' }) }
 })
 
 app.put('/api/inventory/override', async (req, res) => {

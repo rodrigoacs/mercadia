@@ -5,7 +5,8 @@ let sparklineChart = null
 let cameFromSearchModal = false
 
 const RARITY_LABELS = { common: 'Comum', uncommon: 'Incomum', rare: 'Rara', mythic: 'Mítica' }
-const RARITY_COLORS = { common: '#8E8E93', uncommon: '#5AC8FA', rare: '#007AFF', mythic: '#FF9500' }
+// Cores do símbolo de expansão no próprio Magic
+const RARITY_COLORS = { common: '#8E8E93', uncommon: '#C7C7CC', rare: '#D4A72C', mythic: '#F06A1D' }
 
 function renderDetailHistory(history) {
   const section = document.getElementById('detailHistorySection')
@@ -47,6 +48,18 @@ function renderDetailHistory(history) {
     })
   }
 
+  const summaryEl = document.getElementById('detailHistorySummary')
+  if (summaryEl) {
+    const first = values[0], last = values[values.length - 1]
+    const days = Math.round((new Date(labels[labels.length - 1]) - new Date(labels[0])) / 86400000)
+    const pct = first > 0 ? ((last - first) / first) * 100 : 0
+    const pctText = `${pct > 0 ? '+' : pct < 0 ? '−' : ''}${Math.abs(pct).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%`
+    const cls = pct > 0 ? 'var-up' : pct < 0 ? 'var-down' : 'text-muted'
+    summaryEl.innerHTML = `
+      <div><span class="text-main fw-bold">${BRL.format(first)} → ${BRL.format(last)}</span> · <span class="${cls} fw-bold">${pctText}</span> em ${days} ${days === 1 ? 'dia' : 'dias'}</div>
+      <div class="text-muted">mín. ${BRL.format(Math.min(...values))} · máx. ${BRL.format(Math.max(...values))}</div>`
+  }
+
   if (tableBody) {
     tableBody.innerHTML = ''
     history.forEach((h, i) => {
@@ -72,7 +85,10 @@ export async function showCardDetails(encStr) {
     const c = JSON.parse(decodeURIComponent(atob(encStr)))
 
     const imgEl = document.getElementById('detailImage')
-    if (imgEl) imgEl.src = c.imageUri || window.CARD_PLACEHOLDER_SVG
+    if (imgEl) {
+      imgEl.src = c.imageUri || window.CARD_PLACEHOLDER_SVG
+      imgEl.alt = c.name
+    }
 
     safeSetText('detailName', c.name)
     safeSetHTML('detailMana', formatManaCost(c.manaCost))
@@ -109,12 +125,17 @@ export async function showCardDetails(encStr) {
       legDiv.innerHTML = ''
       if (c.legalities) {
         const formats = ['standard', 'pioneer', 'modern', 'legacy', 'commander', 'pauper']
+        // Vermelho fica reservado para banida (alerta de verdade). Não legal
+        // é o estado normal da maioria das cartas, então vai discreto.
+        const LEGALITY_STYLE = {
+          legal: { cls: 'bg-success text-white border border-success', title: 'Legal' },
+          restricted: { cls: 'bg-warning text-dark border border-warning', title: 'Restrita' },
+          banned: { cls: 'bg-danger text-white border border-danger', title: 'Banida' },
+          not_legal: { cls: 'bg-transparent text-muted border border-secondary', title: 'Não legal' }
+        }
         formats.forEach(f => {
-          if (c.legalities[f]) {
-            const isLegal = c.legalities[f] === 'legal'
-            const badgeClass = isLegal ? 'bg-success' : 'bg-danger'
-            legDiv.innerHTML += `<span class="badge ${badgeClass} text-uppercase text-white" style="font-size: 0.65rem; padding: 0.4em 0.6em;">${f}</span>`
-          }
+          const st = LEGALITY_STYLE[c.legalities[f]]
+          if (st) legDiv.innerHTML += `<span class="badge ${st.cls} text-uppercase" title="${st.title}" style="font-size: 0.65rem; padding: 0.4em 0.6em;">${f}</span>`
         })
       }
     }
@@ -123,7 +144,7 @@ export async function showCardDetails(encStr) {
     if (actionContainer) {
       actionContainer.innerHTML = `
         <button class="btn btn-outline-light w-100 mt-3 d-flex align-items-center justify-content-center gap-2" 
-                onclick="openInventoryPrintSelector('${encStr}')"
+                ${act('click', 'openInventoryPrintSelector', encStr)}
                 style="border-radius: var(--radius-sm); font-size: 0.85rem;">
           <i class="bi bi-palette-fill text-primary"></i> Alterar Edição
         </button>
@@ -194,14 +215,11 @@ export async function openInventoryPrintSelector(encStr) {
     }
 
     prints.forEach(p => {
-      const safeUrl = p.image_uri.replace(/'/g, "\\'")
-      const safeSet = p.set.replace(/'/g, "\\'")
-
       grid.innerHTML += `
         <div class="col-6 col-md-4 col-lg-3 col-xl-2">
-          <div class="print-option text-center" style="cursor: pointer;" onclick="saveInventoryOverride('${encStr}', '${safeSet}', '${safeUrl}')">
-            <img src="${p.image_uri}" class="img-fluid rounded-3 mb-2 shadow-sm" alt="${p.set}" loading="lazy">
-            <div class="badge-tech d-inline-block">${p.set} #${p.collector_number}</div>
+          <div class="print-option text-center" style="cursor: pointer;" ${act('click', 'saveInventoryOverride', encStr, p.set, p.image_uri)}>
+            <img src="${escapeHTML(p.image_uri)}" class="img-fluid rounded-3 mb-2 shadow-sm" alt="${escapeHTML(p.set)}" loading="lazy">
+            <div class="badge-tech d-inline-block">${escapeHTML(p.set)} #${escapeHTML(p.collector_number)}</div>
           </div>
         </div>
       `

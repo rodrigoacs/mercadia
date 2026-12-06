@@ -4,7 +4,8 @@ WORKDIR /app
 
 COPY package*.json ./
 
-RUN npm install --production
+# Playwright é opcional: só o coletor (cron, fora do container) usa
+RUN npm ci --omit=dev --omit=optional
 
 COPY . .
 

@@ -52,13 +52,15 @@ async function downloadBulkData() {
 }
 
 async function processAndUpsertCards() {
-  console.log('⚙️ Recriando a tabela para suportar formato JSONB Avançado...')
+  // Carrega numa tabela nova e só troca no final, numa transação: a tabela em
+  // uso continua respondendo durante a carga e, se algo falhar no meio, nada muda.
+  console.log('⚙️ Preparando tabela temporária scryfall_cards_new...')
   const client = await pool.connect()
 
   try {
-    await client.query(`DROP TABLE IF EXISTS scryfall_cards CASCADE;`)
+    await client.query(`DROP TABLE IF EXISTS scryfall_cards_new`)
     await client.query(`
-      CREATE TABLE scryfall_cards (
+      CREATE TABLE scryfall_cards_new (
         id VARCHAR(50) PRIMARY KEY,
         name VARCHAR(255),
         lang VARCHAR(10),
@@ -70,8 +72,7 @@ async function processAndUpsertCards() {
         type_line VARCHAR(255),
         color_identity VARCHAR(50),
         card_data JSONB
-      );
-      CREATE INDEX idx_scryfall_name ON scryfall_cards (name);
+      )
     `)
 
     let batch = []
@@ -133,10 +134,27 @@ async function processAndUpsertCards() {
       totalInserted += batch.length
     }
 
+    // Sanidade: uma carga muito pequena indica download truncado — mantém a tabela atual
+    if (totalInserted < 10000) {
+      throw new Error(`Só ${totalInserted} cartas carregadas; abortando a troca e mantendo a tabela atual.`)
+    }
+
+    await client.query(`CREATE INDEX idx_scryfall_name_new ON scryfall_cards_new (name)`)
+    await client.query('BEGIN')
+    await client.query(`DROP TABLE IF EXISTS scryfall_cards`)
+    await client.query(`ALTER TABLE scryfall_cards_new RENAME TO scryfall_cards`)
+    await client.query(`ALTER INDEX idx_scryfall_name_new RENAME TO idx_scryfall_name`)
+    await client.query(`ALTER INDEX scryfall_cards_new_pkey RENAME TO scryfall_cards_pkey`)
+    await client.query('COMMIT')
+
     if (malformedLines > 0) {
       console.log(`\n⚠️ ${malformedLines} linhas malformadas foram ignoradas.`)
     }
     console.log(`\n🎉 Finalizado! Banco reestruturado sem lixo de Art Series ou Tokens.`)
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => { })
+    await client.query('DROP TABLE IF EXISTS scryfall_cards_new').catch(() => { })
+    throw error
   } finally {
     client.release()
     if (fs.existsSync(TEMP_FILE)) fs.unlinkSync(TEMP_FILE)
@@ -156,7 +174,7 @@ async function insertBatch(client, batch) {
   })
 
   await client.query(`
-    INSERT INTO scryfall_cards (id, name, lang, set_code, collector_number, image_normal, image_art_crop, mana_cost, type_line, color_identity, card_data)
+    INSERT INTO scryfall_cards_new (id, name, lang, set_code, collector_number, image_normal, image_art_crop, mana_cost, type_line, color_identity, card_data)
     VALUES ${placeholders.join(', ')}
   `, values)
 }
@@ -165,8 +183,12 @@ async function run() {
   try {
     await downloadBulkData()
     await processAndUpsertCards()
-    process.exit(0)
-  } catch (error) { console.error('❌ Erro:', error); process.exit(1) }
+  } catch (error) {
+    console.error('❌ Erro:', error)
+    process.exitCode = 1
+  } finally {
+    await pool.end()
+  }
 }
 
 run()

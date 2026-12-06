@@ -79,11 +79,12 @@ async function findLocalCardData(client, cleanName, targetSetCode, safeNum, flag
 async function fetchFallbackCardData(cleanName) {
   try {
     const fallbackUrl = `https://api.scryfall.com/cards/named?fuzzy=${encodeURIComponent(cleanName)}`
-    const response = await fetch(fallbackUrl, { headers: SCRYFALL_HEADERS })
+    const response = await fetch(fallbackUrl, { headers: SCRYFALL_HEADERS, signal: AbortSignal.timeout(15_000) })
+    // Scryfall pede 50–100 ms entre requisições, inclusive nas que falham
+    await delay(100)
     if (!response.ok) return null
     const apiData = await response.json()
     if (apiData.layout === 'art_series' || apiData.layout === 'token') return null
-    await delay(75)
     return apiData
   } catch {
     return null
@@ -159,4 +160,42 @@ export async function resolveAndUpsertCard(client, card, translations) {
     ])
     return false
   }
+}
+
+const PENDING_CARDS_QUERY = `
+  SELECT DISTINCT h.name, h.set_code, h.num, h.extras
+  FROM historico_cartas h
+  LEFT JOIN metadata_cartas m
+    ON h.name = m.name
+    AND h.set_code = m.set_code
+    AND COALESCE(h.num, '') = m.num
+    AND COALESCE(h.extras, '') = m.extras
+  WHERE m.name IS NULL
+    OR (
+      COALESCE(m.is_manual_override, FALSE) = FALSE
+      AND m.rarity = 'UNKNOWN'
+    )
+`
+
+// Resolve todas as cartas do histórico ainda sem metadados (ou marcadas como
+// UNKNOWN). Cada upsert é independente: uma falha não desfaz as anteriores.
+export async function resolvePendingMetadata(client, { onProgress } = {}) {
+  const pending = (await client.query(PENDING_CARDS_QUERY)).rows
+  if (pending.length === 0) return { total: 0, found: 0, failed: 0 }
+
+  const translations = await loadTranslations(client)
+  let found = 0
+  let failed = 0
+
+  for (const card of pending) {
+    try {
+      if (await resolveAndUpsertCard(client, card, translations)) found++
+      else failed++
+    } catch (err) {
+      failed++
+    }
+    onProgress?.(found + failed, pending.length)
+  }
+
+  return { total: pending.length, found, failed }
 }

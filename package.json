@@ -6,15 +6,20 @@
   "type": "module",
   "scripts": {
     "start": "node --env-file=.env --watch server.js",
-    "collect": "node --env-file=.env index.js"
+    "collect": "node --env-file=.env index.js",
+    "sync-scryfall": "node --env-file=.env src/syncScryfall.js",
+    "update-metadata": "node --env-file=.env src/updateMetadata.js",
+    "backup": "node --env-file=.env src/backup.js"
   },
   "dependencies": {
     "cheerio": "^1.0.0-rc.12",
     "express": "^4.18.2",
     "express-rate-limit": "^8.3.1",
     "helmet": "^8.1.0",
-    "JSONStream": "^1.3.5",
     "jsonwebtoken": "^9.0.3",
     "pg": "^8.11.3"
+  },
+  "optionalDependencies": {
+    "playwright": "^1.64.1"
   }
 }

@@ -17,6 +17,12 @@ cd "$PROJETO_DIR" || exit
 echo "🔍 Iniciando coleta e envio direto para o PostgreSQL da VPS..." >> "$PROJETO_DIR/log_execucao.txt"
 
 node --env-file=.env index.js >> "$PROJETO_DIR/log_execucao.txt" 2>&1
+STATUS=$?
+
+if [ $STATUS -ne 0 ]; then
+  echo "❌ Coleta falhou (código $STATUS) — heartbeat não enviado." >> "$PROJETO_DIR/log_execucao.txt"
+  exit $STATUS
+fi
 
 echo "✅ Concluído!" >> "$PROJETO_DIR/log_execucao.txt"
 # --- Heartbeat opcional (adicionado pelo fix_mercadia.sh) ---

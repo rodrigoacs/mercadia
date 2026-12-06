@@ -1,4 +1,4 @@
-import { fetchRawDataFromDB } from './data.js'
+import { fetchSnapshotData } from './data.js'
 import { pool } from './db.js'
 
 let dashboardCache = null
@@ -6,38 +6,38 @@ let inventoryCache = null
 let searchDataCache = null
 let lastFetch = 0
 let cacheBuildPromise = null
+let cacheGeneration = 0
 const CACHE_TTL = 5 * 60 * 1000
 
-const buildTimeline = (data) => {
-  const timeline = {}
-  data.forEach(d => {
-    if (!timeline[d.date]) timeline[d.date] = 0
-    timeline[d.date] += d.totalPrice
-  })
-  const dates = Object.keys(timeline).sort()
-  return { timeline, dates }
-}
-
-const calculateKPIs = (timeline, dates, todayData, lastDate, trueVars) => {
+const calculateKPIs = (timeline, todayData, lastDate, dailyChartData) => {
   const currentValue = timeline[lastDate] || 0
   const totalCards = todayData.reduce((acc, c) => acc + c.qty, 0)
   const avgTicket = totalCards > 0 ? currentValue / totalCards : 0
 
-  const dailyVals = trueVars.dailyChartData.values
+  const dailyVals = dailyChartData.values
   const dayVar = dailyVals.length > 0 ? dailyVals[dailyVals.length - 1] : 0
-  const monthVals = dailyVals.slice(-30)
-  const monthVar = monthVals.reduce((a, b) => a + b, 0)
+  const monthVar = dailyVals.slice(-30).reduce((a, b) => a + b, 0)
+
+  // Toda variação do patrimônio é mercado (preço das cópias que você já tinha)
+  // ou aporte (cartas que entraram menos as que saíram). O mercado é a soma
+  // da linha orgânica; o aporte é o que sobra.
+  const firstDate = Object.keys(timeline).sort()[0]
+  const marketGain = dailyVals.reduce((a, b) => a + b, 0)
+  const contributions = currentValue - (timeline[firstDate] || 0) - marketGain
 
   return {
     totalValue: currentValue, totalCards: totalCards, avgTicket: avgTicket,
-    dayVar: dayVar, monthVar: monthVar, lastUpdate: lastDate
+    dayVar: dayVar, monthVar: monthVar, lastUpdate: lastDate,
+    firstDate, startValue: timeline[firstDate] || 0, marketGain, contributions
   }
 }
+
+const cardKey = (c) => `${c.name}|${c.set}|${c.num}|${c.extras}`
 
 const consolidateCards = (cardsArray) => {
   const consolidated = new Map()
   cardsArray.forEach(c => {
-    const key = `${c.name}|${c.set}|${c.num}|${c.extras}`
+    const key = cardKey(c)
     if (consolidated.has(key)) {
       const ext = consolidated.get(key)
       const newQty = ext.qty + c.qty
@@ -50,72 +50,51 @@ const consolidateCards = (cardsArray) => {
   return consolidated
 }
 
-const calculateTrueVariations = (data, dates, todayData) => {
-  let topGainers = [], topLosers = []
-  const dailyChartData = { labels: [], values: [] }
-  const organicLineData = { labels: dates, values: [0] }
+const buildOrganicLine = (dates, dailyChartData) => {
+  const values = [0]
+  let cumulative = 0
+  dailyChartData.values.forEach(v => { cumulative += v; values.push(cumulative) })
+  return { labels: dates, values }
+}
 
-  if (dates.length <= 1) return { topGainers, topLosers, dailyChartData, organicLineData }
+// Ordena por variação percentual para que uma carta de R$ 15 que dobrou
+// apareça antes de uma de R$ 300 que subiu 2%. Abaixo de R$ 10 o percentual
+// vira ruído (oscilação de anúncio na LigaMagic), então fica de fora.
+const MOVER_MIN_PRICE = 10
 
-  const dataByDate = {}
-  data.forEach(d => {
-    if (!dataByDate[d.date]) dataByDate[d.date] = []
-    dataByDate[d.date].push(d)
-  })
-
-  let cumulativeOrganic = 0
-
-  for (let i = 1; i < dates.length; i++) {
-    const prevDate = dates[i - 1]
-    const currDate = dates[i]
-
-    const prevMap = consolidateCards(dataByDate[prevDate] || [])
-    const currMap = consolidateCards(dataByDate[currDate] || [])
-
-    let dailyDiff = 0
-    prevMap.forEach((prev, key) => {
-      const curr = currMap.get(key)
-      if (curr) {
-        const heldQty = Math.min(prev.qty, curr.qty)
-        if (heldQty > 0) dailyDiff += (curr.unitPrice - prev.unitPrice) * heldQty
-      }
-    })
-
-    dailyChartData.labels.push(currDate)
-    dailyChartData.values.push(dailyDiff)
-    cumulativeOrganic += dailyDiff
-    organicLineData.values.push(cumulativeOrganic)
-  }
-
-  const prevDateForTop = dates[dates.length - 2]
-  const prevMapForTop = consolidateCards(dataByDate[prevDateForTop] || [])
-  const todayMap = consolidateCards(todayData)
-
+const calculateTopMovers = (todayData, pastData, since) => {
+  const pastMap = consolidateCards(pastData)
   const variations = []
-  todayMap.forEach((h, key) => {
-    const oldCard = prevMapForTop.get(key)
-    if (oldCard && oldCard.unitPrice > 0) {
+  consolidateCards(todayData).forEach((h, key) => {
+    const oldCard = pastMap.get(key)
+    if (oldCard && oldCard.unitPrice >= MOVER_MIN_PRICE) {
       const diff = h.unitPrice - oldCard.unitPrice
-      if (Math.abs(diff) >= 0.01) variations.push({ ...h, diff: diff })
+      if (Math.abs(diff) >= 0.01) variations.push({ ...h, diff, pct: (diff / oldCard.unitPrice) * 100, prevUnitPrice: oldCard.unitPrice })
     }
   })
-
-  topGainers = [...variations].filter(v => v.diff > 0).sort((a, b) => b.diff - a.diff).slice(0, 5)
-  topLosers = [...variations].filter(v => v.diff < 0).sort((a, b) => a.diff - b.diff).slice(0, 5)
-
-  return { topGainers, topLosers, dailyChartData, organicLineData }
+  return {
+    since,
+    gainers: variations.filter(v => v.diff > 0).sort((a, b) => b.pct - a.pct).slice(0, 5),
+    losers: variations.filter(v => v.diff < 0).sort((a, b) => a.pct - b.pct).slice(0, 5)
+  }
 }
 
 const calculateSetDistribution = (todayData) => {
-  const setDistribution = {}
+  const bySet = {}
   todayData.forEach(c => {
-    if (!setDistribution[c.set]) setDistribution[c.set] = 0
-    setDistribution[c.set] += c.totalPrice
+    if (!bySet[c.set]) bySet[c.set] = { value: 0, qty: 0 }
+    bySet[c.set].value += c.totalPrice
+    bySet[c.set].qty += c.qty
   })
-  const sortedSets = Object.entries(setDistribution).sort((a, b) => b[1] - a[1])
-  const topSets = sortedSets.slice(0, 5)
-  const otherSetsValue = sortedSets.slice(5).reduce((acc, curr) => acc + curr[1], 0)
-  return { labels: [...topSets.map(s => s[0]), 'Outros'], values: [...topSets.map(s => s[1]), otherSetsValue] }
+  const sorted = Object.entries(bySet).sort((a, b) => b[1].value - a[1].value)
+  const top = sorted.slice(0, 7)
+  const rest = sorted.slice(7)
+  return {
+    labels: [...top.map(s => s[0]), 'Outros'],
+    values: [...top.map(s => s[1].value), rest.reduce((acc, s) => acc + s[1].value, 0)],
+    qty: [...top.map(s => s[1].qty), rest.reduce((acc, s) => acc + s[1].qty, 0)],
+    othersCount: rest.length
+  }
 }
 
 const calculateTiers = (todayData) => {
@@ -129,41 +108,40 @@ const calculateTiers = (todayData) => {
   return tiers
 }
 
-const calculateColorDistribution = (todayData) => {
-  const dist = { W: 0, U: 0, B: 0, R: 0, G: 0, M: 0, C: 0 }
+// Cada distribuição guarda quantidade e valor: "quantas cartas" e "onde está o dinheiro".
+const distribute = (todayData, keys, keyOf) => {
+  const dist = Object.fromEntries(keys.map(k => [k, { qty: 0, value: 0 }]))
   todayData.forEach(c => {
-    if (c.colorIdentity === 'C' || !c.colorIdentity) dist.C += c.qty
-    else {
-      const colors = c.colorIdentity.split(',')
-      if (colors.length > 1) dist.M += c.qty; else dist[colors[0]] += c.qty
-    }
+    const k = keyOf(c)
+    if (k && dist[k]) { dist[k].qty += c.qty; dist[k].value += c.totalPrice }
   })
   return dist
 }
 
-const calculateRarityDistribution = (todayData) => {
-  const dist = { common: 0, uncommon: 0, rare: 0, mythic: 0 }
-  todayData.forEach(c => { const r = c.rarity ? c.rarity.toLowerCase() : ''; if (dist[r] !== undefined) dist[r] += c.qty })
-  return dist
-}
+const calculateColorDistribution = (todayData) => distribute(todayData, ['W', 'U', 'B', 'R', 'G', 'M', 'C'], c => {
+  if (c.colorIdentity === 'C' || !c.colorIdentity) return 'C'
+  const colors = c.colorIdentity.split(',')
+  return colors.length > 1 ? 'M' : colors[0]
+})
 
-const calculateTypeDistribution = (todayData) => {
-  const dist = { creature: 0, land: 0, artifact: 0, enchantment: 0, planeswalker: 0, instant: 0, sorcery: 0 }
-  todayData.forEach(c => {
-    if (!c.typeLine) return
-    const t = c.typeLine.toLowerCase()
-    if (t.includes('creature')) dist.creature += c.qty
-    else if (t.includes('land')) dist.land += c.qty
-    else if (t.includes('artifact')) dist.artifact += c.qty
-    else if (t.includes('enchantment')) dist.enchantment += c.qty
-    else if (t.includes('planeswalker')) dist.planeswalker += c.qty
-    else if (t.includes('instant')) dist.instant += c.qty
-    else if (t.includes('sorcery')) dist.sorcery += c.qty
-  })
-  return dist
-}
+const calculateRarityDistribution = (todayData) =>
+  distribute(todayData, ['common', 'uncommon', 'rare', 'mythic'], c => c.rarity ? c.rarity.toLowerCase() : '')
+
+const calculateTypeDistribution = (todayData) => distribute(todayData, ['creature', 'land', 'artifact', 'enchantment', 'planeswalker', 'instant', 'sorcery'], c => {
+  if (!c.typeLine) return null
+  const t = c.typeLine.toLowerCase()
+  return ['creature', 'land', 'artifact', 'enchantment', 'planeswalker', 'instant', 'sorcery'].find(k => t.includes(k))
+})
 
 const calculateTopCards = (todayData) => [...todayData].sort((a, b) => b.unitPrice - a.unitPrice).slice(0, 5)
+
+// Peso das 5 maiores posições (preço × quantidade) no patrimônio.
+const calculateConcentration = (todayData, totalValue) => {
+  if (!totalValue) return null
+  const top = [...consolidateCards(todayData).values()].sort((a, b) => b.totalPrice - a.totalPrice).slice(0, 5)
+  const value = top.reduce((acc, c) => acc + c.totalPrice, 0)
+  return { count: top.length, value, percent: (value / totalValue) * 100, names: top.map(c => c.name) }
+}
 
 const calculatePareto = (todayData, totalValue, totalCards) => {
   if (totalValue === 0 || totalCards === 0) return null
@@ -190,21 +168,19 @@ const calculatePareto = (todayData, totalValue, totalCards) => {
 }
 
 const buildCaches = async () => {
-  const data = await fetchRawDataFromDB()
-  if (data.length === 0) {
+  const snap = await fetchSnapshotData()
+  if (!snap) {
     dashboardCache = { empty: true }
     inventoryCache = []
     searchDataCache = []
     return
   }
 
-  const { timeline, dates } = buildTimeline(data)
-  const lastDate = dates[dates.length - 1]
-  const todayData = data.filter(d => d.date === lastDate)
-
-  const trueVars = calculateTrueVariations(data, dates, todayData)
+  const { dates, timeline, lastDate, todayData, prevData, pastSnapshots, dailyChartData } = snap
   const totalValue = timeline[lastDate]
   const totalCards = todayData.reduce((acc, c) => acc + c.qty, 0)
+  const movers = Object.fromEntries(Object.entries(pastSnapshots).map(([period, snapshot]) =>
+    [period, calculateTopMovers(todayData, snapshot.data, snapshot.date)]))
 
   let usageMap = new Map()
   const client = await pool.connect()
@@ -234,19 +210,19 @@ const buildCaches = async () => {
 
   dashboardCache = {
     empty: false,
-    kpis: calculateKPIs(timeline, dates, todayData, lastDate, trueVars),
+    kpis: calculateKPIs(timeline, todayData, lastDate, dailyChartData),
     chart: { labels: dates, values: dates.map(d => timeline[d]) },
-    organicChart: trueVars.organicLineData,
-    dailyChart: trueVars.dailyChartData,
+    organicChart: buildOrganicLine(dates, dailyChartData),
+    dailyChart: dailyChartData,
     setChart: calculateSetDistribution(todayData),
     tiers: calculateTiers(todayData),
-    topGainers: trueVars.topGainers,
-    topLosers: trueVars.topLosers,
+    movers,
     colorDist: calculateColorDistribution(todayData),
     rarityDist: calculateRarityDistribution(todayData),
     typeDist: calculateTypeDistribution(todayData),
     topCards: calculateTopCards(todayData),
     pareto: calculatePareto(todayData, totalValue, totalCards),
+    concentration: calculateConcentration(todayData, totalValue),
     wishlist: wishlist
   }
 
@@ -263,17 +239,12 @@ const buildCaches = async () => {
     return { ...c, usedInDecks: allocated }
   })
 
-  const historyDict = new Map()
-  data.forEach(d => {
-    const key = `${d.name}|${d.set}|${d.num}|${d.extras}`
-    if (!historyDict.has(key)) historyDict.set(key, [])
-    historyDict.get(key).push({ date: d.date, value: d.unitPrice })
-  })
-
+  // Só o preço do retrato anterior vai junto (ícone de tendência na busca).
+  // O histórico completo da carta é buscado sob demanda em /api/cards/history.
+  const prevPrices = consolidateCards(prevData)
   searchDataCache = todayData.map(card => {
-    const key = `${card.name}|${card.set}|${card.num}|${card.extras}`
-    const history = historyDict.get(key) || []
-    return { ...card, history }
+    const prev = prevPrices.get(cardKey(card))
+    return { ...card, prevUnitPrice: prev ? prev.unitPrice : null }
   })
 }
 
@@ -285,9 +256,11 @@ const ensureData = async () => {
   }
 
   cacheBuildPromise = (async () => {
+    const generation = cacheGeneration
     try {
       await buildCaches()
-      lastFetch = Date.now()
+      // Se houve escrita durante o build, o resultado já nasce velho: deixa expirado
+      if (generation === cacheGeneration) lastFetch = Date.now()
       console.log('✅ Caches atualizados com sucesso!')
     } finally {
       cacheBuildPromise = null
@@ -296,6 +269,9 @@ const ensureData = async () => {
 
   return cacheBuildPromise
 }
+
+// Chamado depois de gravar um novo retrato, pra próxima leitura já refletir os dados.
+export const invalidateCache = () => { lastFetch = 0; cacheGeneration++ }
 
 export const getDashboardData = async () => {
   await ensureData()
@@ -324,20 +300,6 @@ export const searchCardData = async (query) => {
 export const getInventoryData = async () => {
   await ensureData()
   return inventoryCache
-}
-
-export const getCommanderPoolData = async (commanderColors) => {
-  await ensureData()
-  if (!inventoryCache) return []
-  const allowedColors = commanderColors === 'C' || !commanderColors ? [] : commanderColors.split(',')
-
-  return inventoryCache.filter(card => {
-    const isLegal = card.legalities && card.legalities.commander === 'legal'
-    if (!isLegal) return false
-    if (card.colorIdentity === 'C') return true
-    const cardColors = card.colorIdentity.split(',')
-    return cardColors.every(c => allowedColors.includes(c))
-  }).sort((a, b) => b.totalPrice - a.totalPrice)
 }
 
 export const overrideInventoryCardPrint = async (name, setCode, num, extras, newScryfallSet, newImageUri) => {

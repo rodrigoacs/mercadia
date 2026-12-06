@@ -83,15 +83,12 @@ export const createDeck = async (name, format, rawText) => {
     )
     const deckId = deckRes.rows[0].id
 
-    const insertCardQuery = `
-      INSERT INTO deck_cards (deck_id, qty, name, set_code, image_uri, mana_cost, type_line, color_identity, is_commander)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-    `
-
-    for (const c of cardsToInsert) {
-      await client.query(insertCardQuery, [
-        deckId, c.qty, c.name, c.set_code, c.image_uri, c.mana_cost, c.type_line, c.color_identity, c.is_commander
-      ])
+    if (cardsToInsert.length > 0) {
+      const col = (k) => cardsToInsert.map(c => c[k])
+      await client.query(`
+        INSERT INTO deck_cards (deck_id, qty, name, set_code, image_uri, mana_cost, type_line, color_identity, is_commander)
+        SELECT $1, * FROM unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::boolean[])
+      `, [deckId, col('qty'), col('name'), col('set_code'), col('image_uri'), col('mana_cost'), col('type_line'), col('color_identity'), col('is_commander')])
     }
 
     await client.query('COMMIT')
@@ -134,6 +131,12 @@ export const getDeckDetails = async (deckId) => {
 
   const getFrontFace = (name) => name.split('//')[0].trim().toLowerCase()
 
+  // Preço de referência para o que falta comprar: média do último preço
+  // LigaMagic de cada impressão que já passou pela sua coleção. Sem isso,
+  // carta que você não tem entraria como R$ 0 no "Falta comprar".
+  const refPrices = await getReferencePrices(deckCards.map(c => getFrontFace(c.name)))
+  let missingUnpricedCards = 0
+
   const processedCards = deckCards.map(deckCard => {
     let totalOwnedQty = 0
     let avgPrice = 0
@@ -152,6 +155,13 @@ export const getDeckDetails = async (deckId) => {
       avgPrice = totalOwnedQty > 0
         ? userCards.reduce((acc, c) => acc + (c.unitPrice * c.qty), 0) / totalOwnedQty
         : 0
+    }
+
+    let priceSource = isBasicLand ? 'basic' : (totalOwnedQty > 0 ? 'inventory' : null)
+    if (!isBasicLand && totalOwnedQty < deckCard.qty) {
+      const ref = refPrices.get(deckCardFront)
+      if (totalOwnedQty === 0 && ref) { avgPrice = ref; priceSource = 'history' }
+      if (!avgPrice) missingUnpricedCards += deckCard.qty - totalOwnedQty
     }
 
     const cardValue = deckCard.qty * avgPrice
@@ -177,7 +187,7 @@ export const getDeckDetails = async (deckId) => {
     }
 
     const finalCard = {
-      ...deckCard, status, ownedQty: owned, unitPrice: avgPrice, totalPrice: cardValue
+      ...deckCard, status, ownedQty: owned, unitPrice: avgPrice, totalPrice: cardValue, priceSource
     }
 
     if (finalCard.is_commander) categorized.commander.push(finalCard)
@@ -195,9 +205,25 @@ export const getDeckDetails = async (deckId) => {
 
   return {
     deck,
-    summary: { totalCards: totalCardsCount, ownedCards: ownedCardsCount, totalValue: totalDeckValue, ownedValue, missingValue },
+    summary: { totalCards: totalCardsCount, ownedCards: ownedCardsCount, totalValue: totalDeckValue, ownedValue, missingValue, missingUnpricedCards },
     categorized
   }
+}
+
+const getReferencePrices = async (frontNames) => {
+  const names = [...new Set(frontNames)]
+  if (names.length === 0) return new Map()
+  const res = await pool.query(`
+    SELECT front, AVG(unit_price)::float AS price FROM (
+      SELECT DISTINCT ON (name, set_code, COALESCE(num, ''), COALESCE(extras, ''))
+        LOWER(TRIM(SPLIT_PART(name, '//', 1))) AS front, unit_price
+      FROM historico_cartas
+      WHERE LOWER(TRIM(SPLIT_PART(name, '//', 1))) = ANY($1::text[]) AND unit_price > 0
+      ORDER BY name, set_code, COALESCE(num, ''), COALESCE(extras, ''), date DESC
+    ) latest
+    GROUP BY front
+  `, [names])
+  return new Map(res.rows.map(r => [r.front, r.price]))
 }
 
 export const updateDeckCover = async (deckId, imageUri) => {
